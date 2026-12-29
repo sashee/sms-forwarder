@@ -1,7 +1,7 @@
 let
   pinnedNixpkgs = builtins.fetchTarball {
-    url = "https://github.com/NixOS/nixpkgs/archive/bcd464ccd2a1a7cd09aa2f8d4ffba83b761b1d0e.tar.gz";
-    sha256 = "1424cs8r44zfj6jrl02spym937164qg0cs7rryvdzb6jggrk2xkp";
+    url = "https://github.com/NixOS/nixpkgs/archive/c0e0185d28c3e3e945c9a937dc59cc1f7ea5c684.tar.gz";
+    sha256 = "0vf4svhdl1by6hpk9l6iii5zz5p0llk8bavrna4g32lrmaajrdj2";
   };
 in
 import pinnedNixpkgs {
