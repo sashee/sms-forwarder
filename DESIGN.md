@@ -69,11 +69,11 @@ Special values:
 - HTTP client timeout values use library/platform defaults.
 
 ## Reliability and Fault Recovery
-- SMS/call deliveries are worker-based and retried automatically.
+- SMS/call events are queued in the DB, then delivered immediately from the handler.
 - Retry policy for SMS/call:
-  - exponential backoff up to max 1 day
-  - after reaching 1 day delay, continue retries indefinitely at 24-hour intervals
-- Heartbeat delivery has no retry: if send fails, log and wait for the next 30-minute slot.
+  - up to 3 fast retries, 10 seconds apart, in the background under a wakelock (the receiver does not wait for them)
+  - after that, each heartbeat retries queued events older than 30 minutes, with no cutoff; boot retries all of them
+- Heartbeat delivery uses the same fast retry (3 times, 10 seconds apart); after that it waits for the next 30-minute slot.
 - Heartbeat timing is still best-effort because Android/Huawei background behavior is not fully controllable. Exact alarms, periodic WorkManager, and the persistent foreground service are all used together so any one surviving wake path can repair the others.
 - The app does not arm heartbeat scheduling from generic app-process startup; recurring heartbeat setup/repair is driven by explicit config-save, boot recovery, alarm fire, and other natural app wake paths such as SMS/call handling or opening the UI.
 - `ensureRecurringWork()` must cancel legacy `HeartbeatWorker` WorkManager entries left behind by older app versions before arming the current multi-trigger heartbeat path.
@@ -204,3 +204,4 @@ Catastrophic fault mode:
 | D-083 | 2026-04-04 | Heartbeat tracing logs must explain why the service woke, why a heartbeat was sent or skipped, and what recovery alarm timing was already present or newly scheduled. |
 | D-084 | 2026-04-04 | Natural app wake paths such as boot, config-save, UI resume, SMS handling, and call handling enter the same heartbeat supervisor path used by alarms, workers, and the foreground service. |
 | D-085 | 2026-04-16 | SMS/call handling writes each event to `queued_events`, attempts delivery immediately in the handler, deletes the queue row on success, drains all queued events on boot, and lets heartbeat recover queued events older than one heartbeat period. |
+| D-086 | 2026-12-29 | A failed SMS/call delivery is fast-retried up to 3 times, 10 seconds apart, outside the broadcast receiver and under a wakelock, before falling back to the heartbeat recovery in D-085. This covers the brief daily mobile-data drop. |

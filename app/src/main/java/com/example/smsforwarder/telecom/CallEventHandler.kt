@@ -17,7 +17,7 @@ object CallEventHandler {
             }
             val id = appContainer.eventRepository.enqueueCall(number, timestamp)
             appContainer.eventRepository.addLog("Queued call event $id via ${source.logLabel}")
-            QueuedEventProcessor.deliverNow(appContainer, id)
+            QueuedEventProcessor.deliverWithFastRetries(appContainer, id)
         } catch (error: Exception) {
             appContainer.configRepository.setFaultState(
                 reason = "Call enqueue failed: ${error.message ?: error::class.java.simpleName}",

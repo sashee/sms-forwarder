@@ -45,7 +45,7 @@ class SmsReceiver : BroadcastReceiver() {
                         timestamp = smsMessage.timestamp,
                     )
                     appContainer.eventRepository.addLog("Queued SMS event $id")
-                    QueuedEventProcessor.deliverNow(appContainer, id)
+                    QueuedEventProcessor.deliverWithFastRetries(appContainer, id)
                 } catch (error: Exception) {
                     val timestamp = System.currentTimeMillis()
                     appContainer.configRepository.setFaultState(

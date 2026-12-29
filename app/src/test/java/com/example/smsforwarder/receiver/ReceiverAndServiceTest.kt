@@ -10,6 +10,7 @@ import android.telecom.Call
 import android.telecom.DisconnectCause
 import androidx.test.core.app.ApplicationProvider
 import com.example.smsforwarder.data.EventRepository
+import com.example.smsforwarder.heartbeat.HeartbeatRunner
 import com.example.smsforwarder.model.AppConfig
 import com.example.smsforwarder.model.EventConfig
 import com.example.smsforwarder.telecom.ForwardingCallScreeningService
@@ -19,8 +20,12 @@ import com.example.smsforwarder.testing.TestSmsForwarderApp
 import com.example.smsforwarder.testing.installTestContainer
 import com.example.smsforwarder.testing.testAppContainer
 import com.example.smsforwarder.testing.waitFor
+import com.example.smsforwarder.util.WakeGuard
+import com.example.smsforwarder.work.QueuedEventProcessor
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -47,6 +52,8 @@ class ReceiverAndServiceTest {
 
     @After
     fun tearDown() {
+        HeartbeatRunner.fastRetryDelayMillis = 10L * 1000L
+        testAppContainer().backgroundScope.cancel()
         testAppContainer().database.close()
         TestEnvironment.reset()
     }
@@ -137,6 +144,102 @@ class ReceiverAndServiceTest {
         assertTrue(container.configRepository.getFaultState()!!.reason.contains("SMS enqueue failed"))
         assertEquals(originalConfig, container.configRepository.getConfig())
         assertEquals(1, container.scheduler.heartbeatRepairCount)
+    }
+
+    @Test
+    fun smsReceiverFastRetriesFailedDelivery() = runBlocking {
+        HeartbeatRunner.fastRetryDelayMillis = 0L
+        val container = testAppContainer()
+        container.configRepository.saveConfig(AppConfig(sms = EventConfig("http://sms", "POST", "text/plain", "body")))
+        container.sender.failuresBeforeSuccess = 1
+
+        SmsReceiver().handleMessages(container, listOf(SmsReceiver.IncomingSms("+1555", "one", 1L)))
+
+        waitFor { runBlocking { container.eventRepository.allQueuedEvents().isEmpty() } }
+        assertEquals(listOf("http://sms", "http://sms"), container.sender.requests.map { it.url })
+        val logs = container.eventRepository.observeLogs().first().map { it.text }
+        assertTrue(logs.contains("Queued event 1 will fast-retry in 0s (attempt 1/3)"))
+        assertTrue(logs.none { it.contains("attempt 2/3") })
+    }
+
+    @Test
+    fun callReceiverFastRetriesFailedDelivery() = runBlocking {
+        HeartbeatRunner.fastRetryDelayMillis = 0L
+        val container = testAppContainer()
+        container.configRepository.saveConfig(AppConfig(call = EventConfig("http://call", "POST", "text/plain", "body")))
+        container.sender.failuresBeforeSuccess = 2
+
+        CallStateReceiver().handleIncomingCall(container, "+1777", 789L)
+
+        waitFor { runBlocking { container.eventRepository.allQueuedEvents().isEmpty() } }
+        assertEquals(3, container.sender.requests.size)
+    }
+
+    @Test
+    fun smsStaysQueuedForHeartbeatWhenFastRetriesAreExhausted() = runBlocking {
+        HeartbeatRunner.fastRetryDelayMillis = 0L
+        val container = testAppContainer()
+        container.configRepository.saveConfig(AppConfig(sms = EventConfig("http://sms", "POST", "text/plain", "body")))
+        container.sender.nextException = IllegalStateException("offline")
+
+        SmsReceiver().handleMessages(container, listOf(SmsReceiver.IncomingSms("+1555", "one", 1L)))
+
+        waitFor {
+            runBlocking {
+                container.eventRepository.observeLogs().first()
+                    .any { it.text == "Queued event 1 exhausted 3 fast retries; waiting for heartbeat retry" }
+            }
+        }
+        assertEquals(4, container.sender.requests.size)
+        assertEquals(4, container.eventRepository.allQueuedEvents().single().attemptCount)
+        assertNull(container.configRepository.getFaultState())
+    }
+
+    @Test
+    fun smsReceiverReturnsBeforeFastRetriesWithWakeLockHeld() = runBlocking {
+        val heldReasons = java.util.concurrent.CopyOnWriteArrayList<String>()
+        TestEnvironment.reset()
+        installTestContainer { context ->
+            object : TestAppContainer(context) {
+                override val wakeGuard: WakeGuard = object : WakeGuard {
+                    override suspend fun <T> withWakeLock(reason: String, timeoutMillis: Long, block: suspend () -> T): T {
+                        heldReasons += reason
+                        return try {
+                            block()
+                        } finally {
+                            heldReasons -= reason
+                        }
+                    }
+                }
+            }
+        }
+        HeartbeatRunner.fastRetryDelayMillis = 60_000L
+        val container = testAppContainer()
+        container.configRepository.saveConfig(AppConfig(sms = EventConfig("http://sms", "POST", "text/plain", "body")))
+        container.sender.failuresBeforeSuccess = 1
+
+        withTimeout(10_000L) {
+            SmsReceiver().handleMessages(container, listOf(SmsReceiver.IncomingSms("+1555", "one", 1L)))
+        }
+
+        assertEquals(listOf("event-retry"), heldReasons.toList())
+        assertEquals(1, container.sender.requests.size)
+        assertEquals(1, container.eventRepository.allQueuedEvents().size)
+        assertEquals(1, container.scheduler.heartbeatRepairCount)
+    }
+
+    @Test
+    fun fastRetryDoesNotResendEventDeliveredElsewhere() = runBlocking {
+        val container = testAppContainer()
+        container.configRepository.saveConfig(AppConfig(sms = EventConfig("http://sms", "POST", "text/plain", "body")))
+        container.sender.failuresBeforeSuccess = 1
+        val eventId = container.eventRepository.enqueueSms("+1555", "one", 1L)
+
+        val retries = QueuedEventProcessor.deliverWithFastRetries(container, eventId, retryDelayMillis = 500L)
+        container.eventRepository.markDelivered(eventId)
+        withTimeout(10_000L) { retries!!.join() }
+
+        assertEquals(1, container.sender.requests.size)
     }
 
     @Test
