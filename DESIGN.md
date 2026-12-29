@@ -57,6 +57,8 @@ Special values:
 - Both `http` and `https` endpoints are allowed.
 - Because the target device is Android 9 (API 28), the app must explicitly opt in to cleartext traffic so configured `http` endpoints work.
 - For `https`, the app must use an app-bundled CA store derived from `nixpkgs` `cacert` and must not rely on the device system CA store.
+- For `https` (including DoH), the app must use a bundled TLS stack (Conscrypt) that supports TLS 1.3 and the post-quantum hybrid key exchange `X25519MLKEM768`, because Android 9 itself only supports TLS 1.2.
+- Servers without TLS 1.3 or post-quantum support still work: the connection falls back to TLS 1.2 or a classical key exchange. The connection log entry records what was negotiated.
 - Hostname resolution for outbound webhook and heartbeat requests must use DNS-over-HTTPS instead of the device resolver when the request URL host is a hostname rather than a literal IP.
 - The app ships a fixed DoH provider list: Cloudflare, Google, then Quad9.
 - For each DNS resolution, the DoH provider list is randomized
@@ -205,3 +207,4 @@ Catastrophic fault mode:
 | D-084 | 2026-04-04 | Natural app wake paths such as boot, config-save, UI resume, SMS handling, and call handling enter the same heartbeat supervisor path used by alarms, workers, and the foreground service. |
 | D-085 | 2026-04-16 | SMS/call handling writes each event to `queued_events`, attempts delivery immediately in the handler, deletes the queue row on success, drains all queued events on boot, and lets heartbeat recover queued events older than one heartbeat period. |
 | D-086 | 2026-12-29 | A failed SMS/call delivery is fast-retried up to 3 times, 10 seconds apart, outside the broadcast receiver and under a wakelock, before falling back to the heartbeat recovery in D-085. This covers the brief daily mobile-data drop. |
+| D-087 | 2026-12-29 | `https` and DoH use a bundled Conscrypt instead of the Android 9 TLS stack, for TLS 1.3 and post-quantum key exchange (`X25519MLKEM768`). Both are preferred, not required, so an endpoint without them does not stop delivery; the negotiated version and group are logged per connection. |

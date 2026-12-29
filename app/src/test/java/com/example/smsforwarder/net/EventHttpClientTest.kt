@@ -6,6 +6,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
+import org.conscrypt.Conscrypt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -16,6 +17,7 @@ import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
 import java.net.InetAddress
 import java.net.UnknownHostException
+import javax.net.ssl.SSLContext
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -208,6 +210,27 @@ class EventHttpClientTest {
     }
 
     @Test
+    fun negotiatesPostQuantumKeyExchangeOverTls13() {
+        val message = connectionLogForTlsServer()
+
+        assertTrue(message, message.contains(" over TLSv1.3 X25519MLKEM768 — resolved by Local"))
+    }
+
+    @Test
+    fun fallsBackToClassicalKeyExchangeWhenServerLacksPostQuantum() {
+        val message = connectionLogForTlsServer(groups = arrayOf("X25519"))
+
+        assertTrue(message, message.contains(" over TLSv1.3 X25519 — resolved by Local"))
+    }
+
+    @Test
+    fun fallsBackToTls12WhenServerLacksTls13() {
+        val message = connectionLogForTlsServer(protocol = "TLSv1.2", groups = arrayOf("X25519"))
+
+        assertTrue(message, message.contains(" over TLSv1.2 X25519 — resolved by Local"))
+    }
+
+    @Test
     fun fallsBackToNextDohProviderAndLogsFailure() {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(202))
@@ -308,6 +331,7 @@ class EventHttpClientTest {
             assertTrue(message.contains("Connection to sms.example used 127.0.0.1 (IPv4)"))
             assertTrue(message.contains("resolved by Primary"))
             assertTrue(message.contains("-> [127.0.0.1]"))
+            assertFalse(message.contains("TLS"))
         }
     }
 
@@ -462,12 +486,52 @@ class EventHttpClientTest {
         }
     }
 
+    /** Sends one request to a TLS server with the given limits and returns the connection log line. */
+    private fun connectionLogForTlsServer(protocol: String = "TLS", groups: Array<String>? = null): String {
+        val root = HeldCertificate.Builder().certificateAuthority(0).commonName("Test Root").build()
+        val serverCert = HeldCertificate.Builder()
+            .signedBy(root)
+            .commonName("localhost")
+            .addSubjectAlternativeName("localhost")
+            .build()
+        val certificates = HandshakeCertificates.Builder().heldCertificate(serverCert).build()
+        val serverSocketFactory = SSLContext.getInstance(protocol, Conscrypt.newProvider())
+            .apply { init(arrayOf(certificates.keyManager), arrayOf(certificates.trustManager), null) }
+            .socketFactory
+            .also { Conscrypt.setNamedGroups(it, groups) }
+
+        return MockWebServer().use { server ->
+            server.useHttps(serverSocketFactory, false)
+            server.enqueue(MockResponse().setResponseCode(200))
+            server.start()
+
+            val connections = mutableListOf<String>()
+            val client = clientForLocalhost(
+                trustAnchorOpener = { ByteArrayInputStream(root.certificatePem().toByteArray()) },
+                onConnection = connections::add,
+            )
+            val code = client.send(
+                HttpRequest(
+                    url = "https://localhost:${server.port}/secure",
+                    method = "POST",
+                    contentType = "text/plain",
+                    body = "secure",
+                ),
+            )
+
+            assertEquals(200, code)
+            connections.single()
+        }
+    }
+
     private fun clientForLocalhost(
         trustAnchorOpener: (() -> ByteArrayInputStream)? = null,
+        onConnection: ((String) -> Unit)? = null,
     ): EventHttpClient {
         return EventHttpClient(
             context = ApplicationProvider.getApplicationContext(),
             trustAnchorOpener = trustAnchorOpener,
+            onConnection = onConnection,
             dohEndpoints = listOf(
                 EventHttpClient.DohEndpoint("Local", "https://local.test/dns-query", listOf("127.0.0.1", "::1")),
             ),

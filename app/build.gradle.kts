@@ -48,6 +48,11 @@ android {
         versionName = "0.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Conscrypt ships a native library per ABI: arm64 for the target device, x86_64 for emulators.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
 
     buildTypes {
@@ -99,6 +104,16 @@ tasks.named("preBuild").configure {
     dependsOn(generateCaBundle)
 }
 
+val conscryptVersion = "2.10.0"
+
+// Unit tests run on the host JVM, which can only load Conscrypt's desktop build. It contains the same
+// classes as the Android build, so the Android one must stay off the unit test classpaths.
+configurations
+    .matching { it.name.endsWith("UnitTestCompileClasspath") || it.name.endsWith("UnitTestRuntimeClasspath") }
+    .configureEach {
+        exclude(group = "org.conscrypt", module = "conscrypt-android")
+    }
+
 dependencies {
     implementation("androidx.activity:activity-ktx:1.8.2")
     implementation("androidx.appcompat:appcompat:1.6.1")
@@ -110,6 +125,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
     implementation("com.google.android.material:material:1.11.0")
+    implementation("org.conscrypt:conscrypt-android:$conscryptVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 
     ksp("androidx.room:room-compiler:2.6.1")
@@ -121,6 +137,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
+    testImplementation("org.conscrypt:conscrypt-openjdk-uber:$conscryptVersion")
     testImplementation("org.robolectric:robolectric:4.11.1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.7.3")
 }

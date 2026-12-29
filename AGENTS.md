@@ -43,4 +43,5 @@ If you touch the log-retrieval path, these are the pieces:
 
 - Tests are Robolectric unit tests run by `nix-build`. Provider/query/formatter/dao coverage: `LogExportProviderTest`, `LogQueryTest`, `UiLogFormatterTest`, `DaoTest`, `EventRepositoryTest`, `ManifestAndResourceTest`.
 - **Robolectric does not stream real OS pipes.** Do not assert on bytes read back from `openFile()`'s pipe — it comes back empty. Test the content assembly via the extracted `LogExportProvider.exportText(uri)` instead (that is why it exists). The actual pipe streaming is verified on-device only.
+- **Conscrypt comes in two builds with identical class names:** `conscrypt-android` for the app and `conscrypt-openjdk-uber` for unit tests (`app/build.gradle.kts` keeps them apart). Bump both together, along with `app/gradle.lockfile` and `gradle/verification-metadata.xml`.
 - For provider tests, seed data through the app container (`installTestContainer()` + `testAppContainer().eventRepository`) and obtain the provider with `Robolectric.setupContentProvider(LogExportProvider::class.java, "com.example.smsforwarder.logs")` so it reads the same container.

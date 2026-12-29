@@ -405,6 +405,8 @@ Tests:
 - supports plain `http`
 - supports `https` with app-bundled trust anchor
 - rejects `https` certificates not rooted in bundled trust anchor
+- negotiates TLS 1.3 with `X25519MLKEM768` and logs it
+- falls back to a classical key exchange, and to TLS 1.2, when the server lacks support
 - falls back to the next DoH provider when the current one fails
 - writes a log message when a DoH provider fails
 - fails the request after all configured DoH providers fail

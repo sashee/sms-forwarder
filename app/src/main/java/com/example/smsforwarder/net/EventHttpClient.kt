@@ -18,9 +18,11 @@ import java.security.SecureRandom
 import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import okhttp3.Call
+import okhttp3.Connection
 import okhttp3.Dns
 import okhttp3.EventListener
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -30,6 +32,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.dnsoverhttps.DnsOverHttps
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.conscrypt.Conscrypt
 
 data class HttpRequest(
     val url: String,
@@ -56,7 +59,7 @@ open class EventHttpClient(
     private val trustManager by lazy { buildTrustManager() }
     private val sslSocketFactory by lazy { buildSslContext(trustManager).socketFactory }
     // Per-call trace populated on the calling thread (synchronous execute): which DoH provider/addresses
-    // resolved the host and which peer the socket actually connected to (IPv4 vs IPv6).
+    // resolved the host, which peer the socket actually connected to (IPv4 vs IPv6), and the negotiated TLS.
     private val callTrace = ThreadLocal<CallTrace?>()
     private val client by lazy { buildClient() }
 
@@ -116,7 +119,8 @@ open class EventHttpClient(
             val resolved = trace.resolved?.joinToString(", ") { it.hostAddress ?: it.toString() }
             " — resolved by $name" + (resolved?.let { " -> [$it]" } ?: "")
         } ?: ""
-        val message = "Connection to $host used $endpoint$via"
+        val tls = trace.tls?.let { " over $it" } ?: ""
+        val message = "Connection to $host used $endpoint$tls$via"
         Log.i(TAG, message)
         runCatching { callback(message) }
     }
@@ -148,8 +152,10 @@ open class EventHttpClient(
         return trustManagerFactory.trustManagers.filterIsInstance<X509TrustManager>().single()
     }
 
+    // Android 9's own TLS stack stops at TLS 1.2. The bundled Conscrypt adds TLS 1.3 and offers the
+    // post-quantum hybrid X25519MLKEM768 first, falling back to classical groups if the server lacks it.
     private fun buildSslContext(trustManager: X509TrustManager): SSLContext {
-        return SSLContext.getInstance("TLS").apply {
+        return SSLContext.getInstance("TLS", Conscrypt.newProvider()).apply {
             init(null, arrayOf(trustManager), SecureRandom())
         }
     }
@@ -247,17 +253,26 @@ open class EventHttpClient(
         }
     }
 
-    /** Mutable per-call trace: the resolving DoH provider + addresses, and the peer the socket connected to. */
+    /** Mutable per-call trace: the resolving DoH provider + addresses, the connected peer, and the negotiated TLS. */
     private class CallTrace {
         @Volatile var provider: String? = null
         @Volatile var resolved: List<InetAddress>? = null
         @Volatile var peer: InetSocketAddress? = null
+        @Volatile var tls: String? = null
     }
 
-    /** Records the actually-connected peer (authoritative for IPv4 vs IPv6) into the current call's trace. */
+    /**
+     * Records the actually-connected peer (authoritative for IPv4 vs IPv6) and the negotiated TLS version and
+     * key-exchange group into the current call's trace.
+     */
     private class ConnectionTraceListener(private val callTrace: ThreadLocal<CallTrace?>) : EventListener() {
         override fun connectEnd(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy, protocol: Protocol?) {
             callTrace.get()?.peer = inetSocketAddress
+        }
+
+        // Unlike the handshake callbacks this exposes the socket, and it also fires for reused connections.
+        override fun connectionAcquired(call: Call, connection: Connection) {
+            callTrace.get()?.tls = runCatching { describeTls(connection) }.getOrNull()
         }
     }
 
@@ -275,6 +290,15 @@ open class EventHttpClient(
             generateSequence(error) { it.cause }
                 .takeWhile(HashSet<Throwable>()::add)
                 .joinToString(" <- ") { "${it::class.java.simpleName}: ${it.message ?: "(no message)"}" }
+
+        /** E.g. `TLSv1.3 X25519MLKEM768`, or null for a cleartext connection. */
+        private fun describeTls(connection: Connection): String? {
+            val version = connection.handshake()?.tlsVersion?.javaName ?: return null
+            val group = (connection.socket() as? SSLSocket)
+                ?.takeIf { Conscrypt.isConscrypt(it) }
+                ?.let { Conscrypt.getGroupName(it) }
+            return listOfNotNull(version, group).joinToString(" ")
+        }
 
         private val IPV4_LITERAL_REGEX = Regex("\\d{1,3}(\\.\\d{1,3}){3}")
         private val PEM_CERTIFICATE_REGEX = Regex(
